@@ -664,9 +664,10 @@ class Jinja2TemplateScanner(BaseScanner):
                         name="Chat Template Poisoning Detection",
                         passed=False,
                         message=f"Potential chat-template poisoning detected: {finding.category}",
-                        severity=IssueSeverity.CRITICAL,
+                        severity=IssueSeverity.WARNING,
                         location=f"{path}:{template_location}",
                         details={
+                            "threat_class": "chat_template_poisoning",
                             "pattern_type": finding.category,
                             "indicators": list(finding.indicators),
                             "template_location": template_location,
@@ -718,6 +719,7 @@ class Jinja2TemplateScanner(BaseScanner):
                     severity=severity,
                     location=detection.location or f"{path}:{template_location}",
                     details={
+                        "threat_class": "jinja_ssti",
                         "pattern_type": detection.pattern_type,
                         "pattern": detection.pattern,
                         "match_text": detection.match_text[:200],
