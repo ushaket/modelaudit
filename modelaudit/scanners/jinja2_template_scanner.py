@@ -52,6 +52,7 @@ from modelaudit.utils.file.detection import (
 from . import base as scanner_base
 from ._fairseq_config import check_fairseq_expressions
 from .base import INCONCLUSIVE_SCAN_OUTCOME, BaseScanner, IssueSeverity, ScanResult, logger
+from .chat_template_poisoning import analyze_chat_template_poisoning
 
 # Optional GGUF support with graceful fallback
 try:
@@ -411,10 +412,10 @@ def _nonnegative_int(value: Any) -> int | None:
 
 
 class Jinja2TemplateScanner(BaseScanner):
-    """Scanner for Jinja2 template injection vulnerabilities in ML models"""
+    """Scanner for Jinja SSTI and poisoning in ML model chat templates."""
 
     name = "jinja2_template"
-    description = "Scans for Jinja2 template injection vulnerabilities in ML model templates"
+    description = "Scans ML model templates for Jinja SSTI and high-confidence prompt/tool poisoning"
     supported_extensions: ClassVar[list[str]] = [".gguf", ".json", ".yaml", ".yml", ".jinja", ".j2", ".template"]
 
     def __init__(self, config: dict[str, Any] | None = None):
@@ -646,12 +647,33 @@ class Jinja2TemplateScanner(BaseScanner):
         file_size: int,
     ) -> ScanResult:
         total_detections = 0
+        chat_templates_analyzed = 0
+        poisoning_detections = 0
         # A size limit drops the oversized sibling. Parse failures can yield raw windows instead of complete fields.
         allow_reviewed_templates = self.skip_common_patterns and all(
             reason == "jinja2_template_size_limit_exceeded"
             for reason in result.metadata.get(_INCONCLUSIVE_REASONS_METADATA_KEY, ())
         )
         for template_location, template_content in templates.items():
+            is_chat_template = context.is_chat_template or "chat_template" in template_location.lower()
+            if is_chat_template:
+                chat_templates_analyzed += 1
+                for finding in analyze_chat_template_poisoning(template_content):
+                    poisoning_detections += 1
+                    result.add_check(
+                        name="Chat Template Poisoning Detection",
+                        passed=False,
+                        message=f"Potential chat-template poisoning detected: {finding.category}",
+                        severity=IssueSeverity.CRITICAL,
+                        location=f"{path}:{template_location}",
+                        details={
+                            "pattern_type": finding.category,
+                            "indicators": list(finding.indicators),
+                            "template_location": template_location,
+                        },
+                        why=finding.description,
+                    )
+
             detections, analysis_failures = self._analyze_template(
                 template_content,
                 context,
@@ -726,6 +748,15 @@ class Jinja2TemplateScanner(BaseScanner):
                     "templates_analyzed": len(templates),
                     "sensitivity_level": self.sensitivity_level,
                 },
+            )
+
+        if chat_templates_analyzed and poisoning_detections == 0:
+            result.add_check(
+                name="Chat Template Poisoning Analysis",
+                passed=True,
+                message="No high-confidence chat-template poisoning patterns detected",
+                location=path,
+                details={"templates_analyzed": chat_templates_analyzed},
             )
 
         result.bytes_scanned = file_size
